@@ -3,22 +3,17 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "The Refinery International",
-  description: "Where we experience the DIVINE, and are indeed Refined.",
-  icons: {
-    icon: "/icon.png",
-    shortcut: "/icon.png",
-    apple: "/icon.png",
-  },
+  description: "Raising and refining the next generation.",
 };
 
 export default function RootLayout({
   children,
-}: {
+}: Readonly<{
   children: React.ReactNode;
-}) {
+}>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body className="antialiased">{children}</body>
     </html>
   );
 }

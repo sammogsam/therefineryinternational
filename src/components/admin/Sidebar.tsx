@@ -8,6 +8,7 @@ import {
   CalendarDays,
   CalendarCheck,
   Tent,
+  UserCheck,
   FileText,
   Users,
   UserPlus,
@@ -20,8 +21,15 @@ import {
   ContactRound,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { AdminRole } from "@/lib/useAdminRole";
 
-export default function Sidebar() {
+const REGISTRAR_ALLOWED_HREFS = [
+  "/admin/camp-registrations",
+  "/admin/onsite-registration",
+  "/admin/team-roster",
+];
+
+export default function Sidebar({ role }: { role?: AdminRole }) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -47,6 +55,11 @@ export default function Sidebar() {
       icon: CalendarDays,
     },
     {
+      name: "Team Camp Roster",
+      href: "/admin/team-roster",
+      icon: ClipboardCheck,
+    },
+    {
       name: "Resources",
       href: "/admin/resources",
       icon: FileText,
@@ -60,6 +73,11 @@ export default function Sidebar() {
       name: "Camp Registrations",
       href: "/admin/camp-registrations",
       icon: Tent,
+    },
+    {
+      name: "On-Site Camp Desk",
+      href: "/admin/onsite-registration",
+      icon: UserCheck,
     },
     {
       name: "Create Team Form",
@@ -98,6 +116,12 @@ export default function Sidebar() {
     },
   ];
 
+  // Limit sidebar links if logged-in user is a camp registrar
+  const visibleLinks =
+    role === "camp_registrar"
+      ? links.filter((link) => REGISTRAR_ALLOWED_HREFS.includes(link.href))
+      : links;
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.replace("/admin/login");
@@ -122,7 +146,7 @@ export default function Sidebar() {
 
       {/* Navigation */}
       <nav className="flex-1 space-y-1.5 p-5">
-        {links.map((link) => {
+        {visibleLinks.map((link) => {
           const Icon = link.icon;
           const isActive =
             pathname === link.href || pathname.startsWith(`${link.href}/`);
@@ -146,8 +170,12 @@ export default function Sidebar() {
 
       {/* Footer */}
       <div className="border-t border-slate-800 p-5">
-        <p className="font-semibold text-white">Samuel Mogaji</p>
-        <p className="text-sm text-slate-400">Founder</p>
+        <p className="font-semibold text-white">
+          {role === "camp_registrar" ? "Camp Registrar" : "Samuel Mogaji"}
+        </p>
+        <p className="text-sm text-slate-400">
+          {role === "camp_registrar" ? "Gate & Check-In Team" : "Founder"}
+        </p>
 
         <button
           type="button"

@@ -1,0 +1,404 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { supabase } from "@/lib/supabase";
+import { ChevronDown, ChevronUp, Search, Users, Check } from "lucide-react";
+
+interface TeamCampRosterProps {
+  canAssign?: boolean;
+}
+
+type CampPhaseKey = "precamp_roles" | "during_camp_roles" | "post_camp_roles";
+
+const PHASE_CONFIG: {
+  key: CampPhaseKey;
+  label: string;
+  badgeStyle: string;
+  activeBtnStyle: string;
+}[] = [
+  {
+    key: "precamp_roles",
+    label: "Pre-Camp Role(s)",
+    badgeStyle: "bg-blue-50 text-blue-700 border-blue-200",
+    activeBtnStyle: "bg-blue-600 text-white border-blue-600",
+  },
+  {
+    key: "during_camp_roles",
+    label: "During Camp Role(s)",
+    badgeStyle: "bg-orange-50 text-orange-700 border-orange-200",
+    activeBtnStyle: "bg-orange-500 text-white border-orange-500",
+  },
+  {
+    key: "post_camp_roles",
+    label: "Post-Camp Role(s)",
+    badgeStyle: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    activeBtnStyle: "bg-emerald-600 text-white border-emerald-600",
+  },
+];
+
+const DEPARTMENTS = [
+  "Accommodation",
+  "Decorations",
+  "Media",
+  "Protocol and Ushering",
+  "Registration",
+  "Sanitation",
+  "Sports and Games",
+  "Welfare",
+  "Worship",
+  "Prayer",
+  "Medical",
+];
+
+export default function TeamCampRoster({ canAssign = false }: TeamCampRosterProps) {
+  const [submissions, setSubmissions] = useState<any[]>([]);
+  const [formsMap, setFormsMap] = useState<Record<string, any>>({});
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    async function loadRoster() {
+      setLoading(true);
+
+      const { data: formsData } = await supabase
+        .from("admin_custom_forms")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      const fMap: Record<string, any> = {};
+      (formsData || []).forEach((f) => {
+        fMap[f.id] = f;
+      });
+      setFormsMap(fMap);
+
+      const { data: subData, error } = await supabase
+        .from("admin_form_submissions")
+        .select("*")
+        .order("submitted_at", { ascending: false });
+
+      if (!error && subData) {
+        const teamSubs = subData.filter((sub) => {
+          const form = fMap[sub.form_id];
+          if (!form) return true;
+          return /team\s*preparation|departmental\s*placement/i.test(form.title || "");
+        });
+        setSubmissions(teamSubs);
+      }
+
+      setLoading(false);
+    }
+
+    loadRoster();
+  }, []);
+
+  function getQuestionAnswerPairs(sub: any): { question: string; answer: string }[] {
+    const form = formsMap[sub.form_id];
+    const questions = Array.isArray(form?.questions) ? form.questions : [];
+    const answers = sub.answers || {};
+
+    if (questions.length > 0) {
+      return questions.map((q: any, qIdx: number) => {
+        const qText = typeof q === "string" ? q : q?.text || `Question ${qIdx + 1}`;
+        const rawAnswer = answers[qIdx] ?? answers[String(qIdx)];
+
+        let displayAnswer = "No response";
+        if (Array.isArray(rawAnswer)) {
+          displayAnswer = rawAnswer.length > 0 ? rawAnswer.join(", ") : "None selected";
+        } else if (rawAnswer !== undefined && rawAnswer !== null && String(rawAnswer).trim() !== "") {
+          displayAnswer = String(rawAnswer);
+        }
+
+        return { question: qText, answer: displayAnswer };
+      });
+    }
+
+    return Object.entries(answers).map(([idx, rawAnswer], i) => {
+      const displayAnswer = Array.isArray(rawAnswer)
+        ? rawAnswer.join(", ")
+        : String(rawAnswer ?? "No response");
+      return { question: `Question ${Number(idx) + 1 || i + 1}`, answer: displayAnswer };
+    });
+  }
+
+  function getMemberName(sub: any): string {
+    const pairs = getQuestionAnswerPairs(sub);
+    const namePair = pairs.find((p) => /full\s*name|your\s*name|name/i.test(p.question));
+    if (namePair && namePair.answer !== "No response") {
+      return namePair.answer;
+    }
+    if (sub.member_name && !sub.member_name.includes("@")) {
+      return sub.member_name;
+    }
+    if (pairs[0] && pairs[0].answer !== "No response") {
+      return pairs[0].answer;
+    }
+    return sub.member_email || "Team Member";
+  }
+
+  function getDropdownPairs(sub: any): { question: string; answer: string }[] {
+    const pairs = getQuestionAnswerPairs(sub);
+    const memberName = getMemberName(sub);
+    return pairs.filter(
+      (p) =>
+        p.answer !== memberName &&
+        !/^full\s*name$|^your\s*name$|^name$/i.test(p.question.trim())
+    );
+  }
+
+  async function handleToggleRole(sub: any, phaseKey: CampPhaseKey, roleName: string) {
+    const currentRoles: string[] = Array.isArray(sub[phaseKey]) ? sub[phaseKey] : [];
+    const exists = currentRoles.includes(roleName);
+    const updatedRoles = exists
+      ? currentRoles.filter((r) => r !== roleName)
+      : [...currentRoles, roleName];
+
+    const lockId = `${sub.id}-${phaseKey}`;
+    setSavingKey(lockId);
+
+    const { error } = await supabase
+      .from("admin_form_submissions")
+      .update({ [phaseKey]: updatedRoles })
+      .eq("id", sub.id);
+
+    setSavingKey(null);
+
+    if (!error) {
+      setSubmissions((prev) =>
+        prev.map((item) =>
+          item.id === sub.id ? { ...item, [phaseKey]: updatedRoles } : item
+        )
+      );
+    } else {
+      alert("Could not update role: " + error.message);
+    }
+  }
+
+  const filtered = submissions.filter((sub) =>
+    getMemberName(sub).toLowerCase().includes(search.toLowerCase())
+  );
+
+  if (loading) {
+    return <p className="py-4 text-xs text-gray-500">Loading registered team members...</p>;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2 text-sm font-bold text-gray-900">
+          <Users size={18} className="text-orange-500" />
+          <span>Registered Team Members ({filtered.length})</span>
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search
+            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search registered name..."
+            className="w-full rounded-xl border border-gray-300 bg-white py-2 pl-9 pr-3 text-xs text-gray-900 focus:border-orange-500 focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+        {filtered.length === 0 ? (
+          <div className="p-6 text-center text-xs text-gray-500">
+            No registered team members yet.
+          </div>
+        ) : (
+          filtered.map((sub) => {
+            const isOpen = expandedId === sub.id;
+            const memberName = getMemberName(sub);
+            const details = getDropdownPairs(sub);
+
+            const precamp: string[] = Array.isArray(sub.precamp_roles) ? sub.precamp_roles : [];
+            const during: string[] = Array.isArray(sub.during_camp_roles) ? sub.during_camp_roles : [];
+            const post: string[] = Array.isArray(sub.post_camp_roles) ? sub.post_camp_roles : [];
+            const hasAnyRole = precamp.length > 0 || during.length > 0 || post.length > 0;
+
+            return (
+              <div key={sub.id}>
+                {/* Collapsed Row: Name + Visible Phase Role Badges + Dropdown Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setExpandedId(isOpen ? null : sub.id)}
+                  className="flex w-full flex-col gap-2 px-5 py-3.5 text-left transition hover:bg-orange-50/40 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="space-y-1.5">
+                    <span className="block text-sm font-bold text-gray-900">
+                      {memberName}
+                    </span>
+
+                    {/* Visible Role Placement Summary for Everyone */}
+                    {hasAnyRole ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {precamp.map((role) => (
+                          <span
+                            key={`pre-${role}`}
+                            className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700"
+                          >
+                            Pre-Camp: {role}
+                          </span>
+                        ))}
+                        {during.map((role) => (
+                          <span
+                            key={`dur-${role}`}
+                            className="rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700"
+                          >
+                            During Camp: {role}
+                          </span>
+                        ))}
+                        {post.map((role) => (
+                          <span
+                            key={`post-${role}`}
+                            className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700"
+                          >
+                            Post-Camp: {role}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="block text-[11px] text-gray-400">
+                        Role placement pending
+                      </span>
+                    )}
+                  </div>
+
+                  <span className="inline-flex shrink-0 items-center gap-1 self-end text-xs font-semibold text-gray-500 sm:self-center">
+                    {isOpen ? "Hide" : "Details"}
+                    {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+
+                {/* Dropdown Panel */}
+                {isOpen && (
+                  <div className="space-y-4 border-t border-gray-100 bg-gray-50 px-5 py-4">
+                    {/* Assigned Roles Breakdown Card (Visible to Both Team Members & Registrars) */}
+                    <div className="space-y-2.5 rounded-xl border border-gray-200 bg-white p-3.5">
+                      <p className="text-xs font-bold uppercase tracking-wide text-gray-700">
+                        Assigned Camp Roles
+                      </p>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        {PHASE_CONFIG.map((phase) => {
+                          const assignedList: string[] = Array.isArray(sub[phase.key])
+                            ? sub[phase.key]
+                            : [];
+                          return (
+                            <div
+                              key={phase.key}
+                              className="rounded-lg border border-gray-100 bg-gray-50/70 p-2.5"
+                            >
+                              <p className="text-[11px] font-bold text-gray-500">
+                                {phase.label}
+                              </p>
+                              {assignedList.length > 0 ? (
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {assignedList.map((r) => (
+                                    <span
+                                      key={r}
+                                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${phase.badgeStyle}`}
+                                    >
+                                      {r}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="mt-1 text-xs text-gray-400">Not yet assigned</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Multi-Role Selector for Camp Registrars & Super Admins */}
+                    {canAssign && (
+                      <div className="space-y-3 rounded-xl border border-orange-200 bg-orange-50/50 p-4">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-bold uppercase text-orange-900">
+                            Assign Departments (Click to select one or more per phase)
+                          </p>
+                          {savingKey?.startsWith(sub.id) && (
+                            <span className="text-[11px] font-semibold text-orange-600">
+                              Saving...
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-3">
+                          {PHASE_CONFIG.map((phase) => {
+                            const selectedRoles: string[] = Array.isArray(sub[phase.key])
+                              ? sub[phase.key]
+                              : [];
+                            const isPhaseSaving = savingKey === `${sub.id}-${phase.key}`;
+
+                            return (
+                              <div
+                                key={phase.key}
+                                className="rounded-lg border border-orange-200/70 bg-white p-3"
+                              >
+                                <p className="mb-2 text-xs font-bold text-gray-800">
+                                  {phase.label}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {DEPARTMENTS.map((dept) => {
+                                    const isSelected = selectedRoles.includes(dept);
+                                    return (
+                                      <button
+                                        key={dept}
+                                        type="button"
+                                        disabled={isPhaseSaving}
+                                        onClick={() =>
+                                          handleToggleRole(sub, phase.key, dept)
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                          isSelected
+                                            ? phase.activeBtnStyle
+                                            : "border-gray-200 bg-gray-50 text-gray-700 hover:border-gray-300 hover:bg-gray-100"
+                                        }`}
+                                      >
+                                        {isSelected && <Check size={12} />}
+                                        <span>{dept}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Form Questions & Answers */}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {details.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-gray-200 bg-white p-3"
+                        >
+                          <p className="text-[11px] font-bold text-gray-500">
+                            {item.question}
+                          </p>
+                          <p className="mt-1 text-xs font-medium text-gray-900">
+                            {item.answer}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
